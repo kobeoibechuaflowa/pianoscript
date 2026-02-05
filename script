@@ -1,0 +1,1185 @@
+local Player = game:GetService("Players").LocalPlayer
+local Mouse = Player:GetMouse()
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+-- Theme Colors (Dark Theme with Purple Accent)
+local Theme = {
+    Background = Color3.fromRGB(15, 15, 20),
+    Secondary = Color3.fromRGB(25, 25, 35),
+    Tertiary = Color3.fromRGB(35, 35, 45),
+    Accent = Color3.fromRGB(138, 43, 226), -- Purple accent
+    Success = Color3.fromRGB(46, 204, 113),
+    Danger = Color3.fromRGB(231, 76, 60),
+    Warning = Color3.fromRGB(241, 196, 15),
+    Text = Color3.fromRGB(240, 240, 240),
+    TextSecondary = Color3.fromRGB(170, 170, 180),
+    Border = Color3.fromRGB(60, 60, 70)
+}
+
+-- Auto Player Variables
+local isPlaying = false
+local currentSong = nil
+local savedSongs = {}
+local selectedSong = nil
+local isMinimized = false
+local playbackConnection = nil
+local pianoRemote = nil
+local keyCache = {}
+local playbackSpeed = 1.0
+local isLooping = false
+local volume = 100
+local hotkeyEnabled = true
+local rightShiftPressed = false
+
+-- Find Piano Remote
+local function findPianoRemote()
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("RemoteEvent") and (string.find(v.Name:lower(), "piano") or string.find(v.Name:lower(), "key") or string.find(v.Name:lower(), "play")) then
+            pianoRemote = v
+            print("Found piano remote:", v:GetFullName())
+            break
+        end
+    end
+end
+
+-- Load TALENTLESS Library
+local function loadTalentless()
+    local success, err = pcall(function()
+        loadstring(game:HttpGet("https://cdn.jsdelivr.net/gh/hellohellohell012321/TALENTLESS@main/loader_main.lua", true))()
+    end)
+    
+    if success then
+        showNotification("SUCCESS", "TALENTLESS loaded", Theme.Success)
+        return true
+    else
+        showNotification("ERROR", "TALENTLESS failed: " .. tostring(err), Theme.Danger)
+        return false
+    end
+end
+
+-- Load Custom Songs Library
+local function loadCustomSongs()
+    local success, err = pcall(function()
+        loadstring(game:HttpGet("https://gist.githack.com/talentless-custom-songs/1d1e40f0e38b4afb37ce56613f098060/raw/custom_song.lua", true))()
+    end)
+    
+    if success then
+        showNotification("SUCCESS", "Custom songs loaded", Theme.Success)
+        return true
+    else
+        showNotification("WARNING", "Custom songs failed, using built-in", Theme.Warning)
+        return false
+    end
+end
+
+-- Play Note Function (Built-in if TALENTLESS fails)
+local function playNote(note, velocity)
+    if pianoRemote then
+        -- Try to play via remote
+        pcall(function()
+            pianoRemote:FireServer(note, velocity or 100)
+        end)
+    else
+        -- Try to find and click piano keys
+        if #keyCache == 0 then
+            for _, part in pairs(game:GetDescendants()) do
+                if part:IsA("Part") and (string.find(part.Name:lower(), "key") or string.find(part.Name:lower(), "note")) then
+                    table.insert(keyCache, part)
+                end
+            end
+        end
+        
+        -- Simulate click on nearest key (simplified)
+        for _, key in pairs(keyCache) do
+            if key.Name == tostring(note) or string.find(key.Name:lower(), tostring(note):lower()) then
+                fireclickdetector(key:FindFirstChildOfClass("ClickDetector"))
+                break
+            end
+        end
+    end
+end
+
+-- Auto Play Function
+local function autoPlaySong(songData, bpm)
+    if not songData or not bpm then return end
+    
+    stopPlayback()
+    
+    local noteDuration = 60 / bpm / 4 * playbackSpeed
+    local currentTime = 0
+    local noteIndex = 1
+    local notesPlayed = 0
+    local totalNotes = 0
+    
+    -- Count total notes
+    for _, track in pairs(songData) do
+        for _, note in pairs(track) do
+            if note ~= 0 then totalNotes = totalNotes + 1 end
+        end
+    end
+    
+    playbackConnection = RunService.Heartbeat:Connect(function(delta)
+        if not isPlaying then return end
+        
+        currentTime = currentTime + delta
+        
+        while currentTime >= noteIndex * noteDuration do
+            -- Play notes for this time step
+            for trackIndex, track in pairs(songData) do
+                local note = track[noteIndex]
+                if note and note ~= 0 then
+                    playNote(note, 100)
+                    notesPlayed = notesPlayed + 1
+                end
+            end
+            
+            noteIndex = noteIndex + 1
+            
+            -- Update progress
+            local progress = math.min(noteIndex / #songData[1], 1)
+            local percent = math.floor(progress * 100)
+            
+            if ProgressBar then
+                ProgressBar.Size = UDim2.new(progress, 0, 1, 0)
+                ProgressPercent.Text = percent .. "%"
+            end
+            
+            if notesPlayed >= totalNotes then
+                if isLooping then
+                    noteIndex = 1
+                    currentTime = 0
+                    notesPlayed = 0
+                else
+                    stopPlayback()
+                    showNotification("COMPLETE", "Song finished", Theme.Success)
+                end
+                break
+            end
+        end
+    end)
+end
+
+-- Stop Playback
+local function stopPlayback()
+    isPlaying = false
+    if playbackConnection then
+        playbackConnection:Disconnect()
+        playbackConnection = nil
+    end
+    if PlayButton then
+        PlayButton.Text = "▶ PLAY"
+        PlayButton.BackgroundColor3 = Theme.Success
+    end
+    if ProgressBar then
+        ProgressBar.Size = UDim2.new(0, 0, 1, 0)
+        ProgressPercent.Text = "0%"
+    end
+end
+
+-- UI Creation
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "DarknessGodPiano"
+ScreenGui.Parent = Player:WaitForChild("PlayerGui")
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+-- Main Window (Compact Size)
+local MainWindow = Instance.new("Frame")
+MainWindow.Name = "MainWindow"
+MainWindow.Size = UDim2.new(0, 380, 0, 450)
+MainWindow.Position = UDim2.new(0.5, -190, 0.5, -225)
+MainWindow.BackgroundColor3 = Theme.Background
+MainWindow.BorderSizePixel = 0
+MainWindow.ClipsDescendants = true
+MainWindow.Active = true
+MainWindow.Parent = ScreenGui
+
+-- Window Shadow
+local WindowShadow = Instance.new("ImageLabel")
+WindowShadow.Name = "WindowShadow"
+WindowShadow.Size = UDim2.new(1, 12, 1, 12)
+WindowShadow.Position = UDim2.new(0, -6, 0, -6)
+WindowShadow.BackgroundTransparency = 1
+WindowShadow.Image = "rbxassetid://1316045217"
+WindowShadow.ImageColor3 = Color3.new(0, 0, 0)
+WindowShadow.ImageTransparency = 0.8
+WindowShadow.ScaleType = Enum.ScaleType.Slice
+WindowShadow.SliceCenter = Rect.new(10, 10, 118, 118)
+WindowShadow.Parent = MainWindow
+
+-- Rounded Corners
+local WindowCorner = Instance.new("UICorner")
+WindowCorner.CornerRadius = UDim.new(0, 6)
+WindowCorner.Parent = MainWindow
+
+-- Title Bar with Gradient
+local TitleBar = Instance.new("Frame")
+TitleBar.Name = "TitleBar"
+TitleBar.Size = UDim2.new(1, 0, 0, 32)
+TitleBar.BackgroundColor3 = Theme.Secondary
+TitleBar.BorderSizePixel = 0
+TitleBar.Parent = MainWindow
+
+local TitleGradient = Instance.new("UIGradient")
+TitleGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Theme.Secondary),
+    ColorSequenceKeypoint.new(1, Theme.Tertiary)
+})
+TitleGradient.Rotation = 90
+TitleGradient.Parent = TitleBar
+
+-- Title Text with Icon
+local TitleText = Instance.new("TextLabel")
+TitleText.Name = "TitleText"
+TitleText.Size = UDim2.new(1, -70, 1, 0)
+TitleText.Position = UDim2.new(0, 10, 0, 0)
+TitleText.BackgroundTransparency = 1
+TitleText.Text = "🎹 DARKNESS PIANO"
+TitleText.TextColor3 = Theme.Text
+TitleText.Font = Enum.Font.GothamSemibold
+TitleText.TextSize = 13
+TitleText.TextXAlignment = Enum.TextXAlignment.Left
+TitleText.Parent = TitleBar
+
+-- Window Controls
+local WindowControls = Instance.new("Frame")
+WindowControls.Name = "WindowControls"
+WindowControls.Size = UDim2.new(0, 60, 1, 0)
+WindowControls.Position = UDim2.new(1, -60, 0, 0)
+WindowControls.BackgroundTransparency = 1
+WindowControls.Parent = TitleBar
+
+local MinimizeBtn = Instance.new("TextButton")
+MinimizeBtn.Name = "MinimizeBtn"
+MinimizeBtn.Size = UDim2.new(0, 25, 0, 25)
+MinimizeBtn.Position = UDim2.new(0, 5, 0.5, -12.5)
+MinimizeBtn.BackgroundColor3 = Theme.Tertiary
+MinimizeBtn.TextColor3 = Theme.Text
+MinimizeBtn.Text = "_"
+MinimizeBtn.Font = Enum.Font.GothamBold
+MinimizeBtn.TextSize = 14
+MinimizeBtn.AutoButtonColor = false
+MinimizeBtn.Parent = WindowControls
+
+local MinimizeCorner = Instance.new("UICorner")
+MinimizeCorner.CornerRadius = UDim.new(0, 4)
+MinimizeCorner.Parent = MinimizeBtn
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Name = "CloseBtn"
+CloseBtn.Size = UDim2.new(0, 25, 0, 25)
+CloseBtn.Position = UDim2.new(1, -30, 0.5, -12.5)
+CloseBtn.BackgroundColor3 = Theme.Danger
+CloseBtn.TextColor3 = Theme.Text
+CloseBtn.Text = "×"
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 18
+CloseBtn.AutoButtonColor = false
+CloseBtn.Parent = WindowControls
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 4)
+CloseCorner.Parent = CloseBtn
+
+-- Main Content Area
+local ContentArea = Instance.new("Frame")
+ContentArea.Name = "ContentArea"
+ContentArea.Size = UDim2.new(1, -20, 1, -52)
+ContentArea.Position = UDim2.new(0, 10, 0, 42)
+ContentArea.BackgroundTransparency = 1
+ContentArea.Parent = MainWindow
+
+-- Quick Actions Bar
+local QuickActions = Instance.new("Frame")
+QuickActions.Name = "QuickActions"
+QuickActions.Size = UDim2.new(1, 0, 0, 40)
+QuickActions.BackgroundTransparency = 1
+QuickActions.Parent = ContentArea
+
+local SaveQuickBtn = Instance.new("TextButton")
+SaveQuickBtn.Name = "SaveQuickBtn"
+SaveQuickBtn.Size = UDim2.new(0, 70, 0, 30)
+SaveQuickBtn.BackgroundColor3 = Theme.Success
+SaveQuickBtn.TextColor3 = Theme.Text
+SaveQuickBtn.Text = "💾 SAVE"
+SaveQuickBtn.Font = Enum.Font.GothamMedium
+SaveQuickBtn.TextSize = 12
+SaveQuickBtn.AutoButtonColor = false
+SaveQuickBtn.Parent = QuickActions
+
+local SaveQuickCorner = Instance.new("UICorner")
+SaveQuickCorner.CornerRadius = UDim.new(0, 5)
+SaveQuickCorner.Parent = SaveQuickBtn
+
+local LoadQuickBtn = Instance.new("TextButton")
+LoadQuickBtn.Name = "LoadQuickBtn"
+LoadQuickBtn.Size = UDim2.new(0, 70, 0, 30)
+LoadQuickBtn.Position = UDim2.new(0, 75, 0, 0)
+LoadQuickBtn.BackgroundColor3 = Theme.Accent
+LoadQuickBtn.TextColor3 = Theme.Text
+LoadQuickBtn.Text = "📂 LOAD"
+LoadQuickBtn.Font = Enum.Font.GothamMedium
+LoadQuickBtn.TextSize = 12
+LoadQuickBtn.AutoButtonColor = false
+LoadQuickBtn.Parent = QuickActions
+
+local LoadQuickCorner = Instance.new("UICorner")
+LoadQuickCorner.CornerRadius = UDim.new(0, 5)
+LoadQuickCorner.Parent = LoadQuickBtn
+
+local ClearQuickBtn = Instance.new("TextButton")
+ClearQuickBtn.Name = "ClearQuickBtn"
+ClearQuickBtn.Size = UDim2.new(0, 70, 0, 30)
+ClearQuickBtn.Position = UDim2.new(0, 150, 0, 0)
+ClearQuickBtn.BackgroundColor3 = Theme.Warning
+ClearQuickBtn.TextColor3 = Theme.Text
+ClearQuickBtn.Text = "🗑️ CLEAR"
+ClearQuickBtn.Font = Enum.Font.GothamMedium
+ClearQuickBtn.TextSize = 12
+ClearQuickBtn.AutoButtonColor = false
+ClearQuickBtn.Parent = QuickActions
+
+local ClearQuickCorner = Instance.new("UICorner")
+ClearQuickCorner.CornerRadius = UDim.new(0, 5)
+ClearQuickCorner.Parent = ClearQuickBtn
+
+-- Hotkey Toggle Button
+local HotkeyToggle = Instance.new("TextButton")
+HotkeyToggle.Name = "HotkeyToggle"
+HotkeyToggle.Size = UDim2.new(0, 50, 0, 30)
+HotkeyToggle.Position = UDim2.new(1, -50, 0, 0)
+HotkeyToggle.BackgroundColor3 = Theme.Accent
+HotkeyToggle.TextColor3 = Theme.Text
+HotkeyToggle.Text = "🔥 ON"
+HotkeyToggle.Font = Enum.Font.GothamMedium
+HotkeyToggle.TextSize = 10
+HotkeyToggle.AutoButtonColor = false
+HotkeyToggle.Parent = QuickActions
+
+local HotkeyCorner = Instance.new("UICorner")
+HotkeyCorner.CornerRadius = UDim.new(0, 4)
+HotkeyCorner.Parent = HotkeyToggle
+
+-- Song Name Input
+local SongNameContainer = Instance.new("Frame")
+SongNameContainer.Name = "SongNameContainer"
+SongNameContainer.Size = UDim2.new(1, 0, 0, 50)
+SongNameContainer.Position = UDim2.new(0, 0, 0, 45)
+SongNameContainer.BackgroundTransparency = 1
+SongNameContainer.Parent = ContentArea
+
+local SongNameLabel = Instance.new("TextLabel")
+SongNameLabel.Name = "SongNameLabel"
+SongNameLabel.Size = UDim2.new(1, 0, 0, 20)
+SongNameLabel.BackgroundTransparency = 1
+SongNameLabel.Text = "SONG NAME"
+SongNameLabel.TextColor3 = Theme.TextSecondary
+SongNameLabel.Font = Enum.Font.GothamMedium
+SongNameLabel.TextSize = 11
+SongNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+SongNameLabel.Parent = SongNameContainer
+
+local SongNameBox = Instance.new("TextBox")
+SongNameBox.Name = "SongNameBox"
+SongNameBox.Size = UDim2.new(1, 0, 0, 28)
+SongNameBox.Position = UDim2.new(0, 0, 0, 20)
+SongNameBox.BackgroundColor3 = Theme.Tertiary
+SongNameBox.BorderColor3 = Theme.Border
+SongNameBox.BorderSizePixel = 1
+SongNameBox.TextColor3 = Theme.Text
+SongNameBox.PlaceholderText = "Enter song name..."
+SongNameBox.PlaceholderColor3 = Color3.fromRGB(120, 120, 130)
+SongNameBox.Font = Enum.Font.Gotham
+SongNameBox.TextSize = 12
+SongNameBox.ClearTextOnFocus = false
+SongNameBox.Parent = SongNameContainer
+
+local SongNameCorner = Instance.new("UICorner")
+SongNameCorner.CornerRadius = UDim.new(0, 4)
+SongNameCorner.Parent = SongNameBox
+
+-- BPM & Settings Row
+local SettingsRow = Instance.new("Frame")
+SettingsRow.Name = "SettingsRow"
+SettingsRow.Size = UDim2.new(1, 0, 0, 40)
+SettingsRow.Position = UDim2.new(0, 0, 0, 100)
+SettingsRow.BackgroundTransparency = 1
+SettingsRow.Parent = ContentArea
+
+local BPMLabel = Instance.new("TextLabel")
+BPMLabel.Name = "BPMLabel"
+BPMLabel.Size = UDim2.new(0, 40, 0, 20)
+BPMLabel.BackgroundTransparency = 1
+BPMLabel.Text = "BPM"
+BPMLabel.TextColor3 = Theme.TextSecondary
+BPMLabel.Font = Enum.Font.GothamMedium
+BPMLabel.TextSize = 11
+BPMLabel.TextXAlignment = Enum.TextXAlignment.Left
+BPMLabel.Parent = SettingsRow
+
+local BPMBox = Instance.new("TextBox")
+BPMBox.Name = "BPMBox"
+BPMBox.Size = UDim2.new(0, 60, 0, 28)
+BPMBox.Position = UDim2.new(0, 0, 0, 12)
+BPMBox.BackgroundColor3 = Theme.Tertiary
+BPMBox.BorderColor3 = Theme.Border
+BPMBox.BorderSizePixel = 1
+BPMBox.TextColor3 = Theme.Text
+BPMBox.Text = "120"
+BPMBox.Font = Enum.Font.Gotham
+BPMBox.TextSize = 12
+BPMBox.Parent = SettingsRow
+
+local BPMCorner = Instance.new("UICorner")
+BPMCorner.CornerRadius = UDim.new(0, 4)
+BPMCorner.Parent = BPMBox
+
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Name = "SpeedLabel"
+SpeedLabel.Size = UDim2.new(0, 50, 0, 20)
+SpeedLabel.Position = UDim2.new(0, 70, 0, 0)
+SpeedLabel.BackgroundTransparency = 1
+SpeedLabel.Text = "SPEED"
+SpeedLabel.TextColor3 = Theme.TextSecondary
+SpeedLabel.Font = Enum.Font.GothamMedium
+SpeedLabel.TextSize = 11
+SpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
+SpeedLabel.Parent = SettingsRow
+
+local SpeedBox = Instance.new("TextBox")
+SpeedBox.Name = "SpeedBox"
+SpeedBox.Size = UDim2.new(0, 60, 0, 28)
+SpeedBox.Position = UDim2.new(0, 70, 0, 12)
+SpeedBox.BackgroundColor3 = Theme.Tertiary
+SpeedBox.BorderColor3 = Theme.Border
+SpeedBox.BorderSizePixel = 1
+SpeedBox.TextColor3 = Theme.Text
+SpeedBox.Text = "1.0"
+SpeedBox.Font = Enum.Font.Gotham
+SpeedBox.TextSize = 12
+SpeedBox.Parent = SettingsRow
+
+local SpeedCorner = Instance.new("UICorner")
+SpeedCorner.CornerRadius = UDim.new(0, 4)
+SpeedCorner.Parent = SpeedBox
+
+local LoopToggle = Instance.new("TextButton")
+LoopToggle.Name = "LoopToggle"
+LoopToggle.Size = UDim2.new(0, 80, 0, 28)
+LoopToggle.Position = UDim2.new(1, -80, 0, 12)
+LoopToggle.BackgroundColor3 = Theme.Tertiary
+LoopToggle.TextColor3 = Theme.TextSecondary
+LoopToggle.Text = "🔄 LOOP: OFF"
+LoopToggle.Font = Enum.Font.GothamMedium
+LoopToggle.TextSize = 11
+LoopToggle.AutoButtonColor = false
+LoopToggle.Parent = SettingsRow
+
+local LoopCorner = Instance.new("UICorner")
+LoopCorner.CornerRadius = UDim.new(0, 4)
+LoopCorner.Parent = LoopToggle
+
+-- MIDI Editor Compact
+local EditorContainer = Instance.new("Frame")
+EditorContainer.Name = "EditorContainer"
+EditorContainer.Size = UDim2.new(1, 0, 0, 150)
+EditorContainer.Position = UDim2.new(0, 0, 0, 145)
+EditorContainer.BackgroundTransparency = 1
+EditorContainer.Parent = ContentArea
+
+local EditorLabel = Instance.new("TextLabel")
+EditorLabel.Name = "EditorLabel"
+EditorLabel.Size = UDim2.new(1, 0, 0, 20)
+EditorLabel.BackgroundTransparency = 1
+EditorLabel.Text = "MIDI CODE (paste below)"
+EditorLabel.TextColor3 = Theme.TextSecondary
+EditorLabel.Font = Enum.Font.GothamMedium
+EditorLabel.TextSize = 11
+EditorLabel.TextXAlignment = Enum.TextXAlignment.Left
+EditorLabel.Parent = EditorContainer
+
+local MIDIBox = Instance.new("ScrollingFrame")
+MIDIBox.Name = "MIDIBox"
+MIDIBox.Size = UDim2.new(1, 0, 1, -25)
+MIDIBox.Position = UDim2.new(0, 0, 0, 25)
+MIDIBox.BackgroundColor3 = Theme.Tertiary
+MIDIBox.BorderColor3 = Theme.Border
+MIDIBox.BorderSizePixel = 1
+MIDIBox.ScrollBarImageColor3 = Theme.Accent
+MIDIBox.ScrollBarThickness = 4
+MIDIBox.CanvasSize = UDim2.new(0, 0, 2, 0)
+MIDIBox.Parent = EditorContainer
+
+local MIDICorner = Instance.new("UICorner")
+MIDICorner.CornerRadius = UDim.new(0, 4)
+MIDICorner.Parent = MIDIBox
+
+local CodeInput = Instance.new("TextBox")
+CodeInput.Name = "CodeInput"
+CodeInput.Size = UDim2.new(1, -8, 1, -8)
+CodeInput.Position = UDim2.new(0, 4, 0, 4)
+CodeInput.BackgroundTransparency = 1
+CodeInput.TextColor3 = Theme.Text
+CodeInput.Text = [[-- Paste MIDI2LUA code here
+bpm = 120
+
+song = {
+    -- Your notes here
+}]]
+CodeInput.Font = Enum.Font.Code
+CodeInput.TextSize = 11
+CodeInput.TextXAlignment = Enum.TextXAlignment.Left
+CodeInput.TextYAlignment = Enum.TextYAlignment.Top
+CodeInput.MultiLine = true
+CodeInput.TextWrapped = true
+CodeInput.ClearTextOnFocus = false
+CodeInput.Parent = MIDIBox
+
+-- Library Panel (Hidden by default, toggleable)
+local LibraryPanel = Instance.new("Frame")
+LibraryPanel.Name = "LibraryPanel"
+LibraryPanel.Size = UDim2.new(1, 0, 0, 180)
+LibraryPanel.Position = UDim2.new(0, 0, 0, 300)
+LibraryPanel.BackgroundColor3 = Theme.Secondary
+LibraryPanel.BorderSizePixel = 0
+LibraryPanel.Visible = false
+LibraryPanel.Parent = ContentArea
+
+local LibraryCorner = Instance.new("UICorner")
+LibraryCorner.CornerRadius = UDim.new(0, 6)
+LibraryCorner.Parent = LibraryPanel
+
+local LibraryHeader = Instance.new("Frame")
+LibraryHeader.Name = "LibraryHeader"
+LibraryHeader.Size = UDim2.new(1, 0, 0, 30)
+LibraryHeader.BackgroundColor3 = Theme.Tertiary
+LibraryHeader.Parent = LibraryPanel
+
+local LibraryTitle = Instance.new("TextLabel")
+LibraryTitle.Name = "LibraryTitle"
+LibraryTitle.Size = UDim2.new(1, -40, 1, 0)
+LibraryTitle.Position = UDim2.new(0, 10, 0, 0)
+LibraryTitle.BackgroundTransparency = 1
+LibraryTitle.Text = "📚 SONG LIBRARY"
+LibraryTitle.TextColor3 = Theme.Text
+LibraryTitle.Font = Enum.Font.GothamMedium
+LibraryTitle.TextSize = 12
+LibraryTitle.TextXAlignment = Enum.TextXAlignment.Left
+LibraryTitle.Parent = LibraryHeader
+
+local ToggleLibraryBtn = Instance.new("TextButton")
+ToggleLibraryBtn.Name = "ToggleLibraryBtn"
+ToggleLibraryBtn.Size = UDim2.new(0, 30, 0, 30)
+ToggleLibraryBtn.Position = UDim2.new(1, -30, 0, 0)
+ToggleLibraryBtn.BackgroundTransparency = 1
+ToggleLibraryBtn.Text = "▼"
+ToggleLibraryBtn.TextColor3 = Theme.Text
+ToggleLibraryBtn.Font = Enum.Font.GothamBold
+ToggleLibraryBtn.TextSize = 14
+ToggleLibraryBtn.Parent = LibraryHeader
+
+local SongsList = Instance.new("ScrollingFrame")
+SongsList.Name = "SongsList"
+SongsList.Size = UDim2.new(1, -10, 1, -40)
+SongsList.Position = UDim2.new(0, 5, 0, 35)
+SongsList.BackgroundTransparency = 1
+SongsList.ScrollBarImageColor3 = Theme.Accent
+SongsList.ScrollBarThickness = 3
+SongsList.CanvasSize = UDim2.new(0, 0, 0, 0)
+SongsList.Parent = LibraryPanel
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 3)
+ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListLayout.Parent = SongsList
+
+-- Player Controls
+local PlayerControls = Instance.new("Frame")
+PlayerControls.Name = "PlayerControls"
+PlayerControls.Size = UDim2.new(1, 0, 0, 80)
+PlayerControls.Position = UDim2.new(0, 0, 1, -80)
+PlayerControls.BackgroundColor3 = Theme.Secondary
+PlayerControls.BorderSizePixel = 0
+PlayerControls.Parent = ContentArea
+
+local PlayerCorner = Instance.new("UICorner")
+PlayerCorner.CornerRadius = UDim.new(0, 6)
+PlayerCorner.Parent = PlayerControls
+
+-- Progress Bar
+local ProgressBarContainer = Instance.new("Frame")
+ProgressBarContainer.Name = "ProgressBarContainer"
+ProgressBarContainer.Size = UDim2.new(1, -20, 0, 20)
+ProgressBarContainer.Position = UDim2.new(0, 10, 0, 10)
+ProgressBarContainer.BackgroundColor3 = Theme.Tertiary
+ProgressBarContainer.Parent = PlayerControls
+
+local ProgressBarCorner = Instance.new("UICorner")
+ProgressBarCorner.CornerRadius = UDim.new(0, 3)
+ProgressBarCorner.Parent = ProgressBarContainer
+
+ProgressBar = Instance.new("Frame")
+ProgressBar.Name = "ProgressBar"
+ProgressBar.Size = UDim2.new(0, 0, 1, 0)
+ProgressBar.BackgroundColor3 = Theme.Accent
+ProgressBar.BorderSizePixel = 0
+ProgressBar.Parent = ProgressBarContainer
+
+local ProgressGradient = Instance.new("UIGradient")
+ProgressGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Theme.Accent),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(168, 85, 247))
+})
+ProgressGradient.Parent = ProgressBar
+
+ProgressPercent = Instance.new("TextLabel")
+ProgressPercent.Name = "ProgressPercent"
+ProgressPercent.Size = UDim2.new(1, 0, 1, 0)
+ProgressPercent.BackgroundTransparency = 1
+ProgressPercent.Text = "0%"
+ProgressPercent.TextColor3 = Theme.Text
+ProgressPercent.Font = Enum.Font.GothamMedium
+ProgressPercent.TextSize = 10
+ProgressPercent.Parent = ProgressBarContainer
+
+-- Control Buttons
+local ControlButtons = Instance.new("Frame")
+ControlButtons.Name = "ControlButtons"
+ControlButtons.Size = UDim2.new(1, -20, 0, 40)
+ControlButtons.Position = UDim2.new(0, 10, 0, 35)
+ControlButtons.BackgroundTransparency = 1
+ControlButtons.Parent = PlayerControls
+
+PlayButton = Instance.new("TextButton")
+PlayButton.Name = "PlayButton"
+PlayButton.Size = UDim2.new(0, 80, 1, 0)
+PlayButton.BackgroundColor3 = Theme.Success
+PlayButton.TextColor3 = Theme.Text
+PlayButton.Text = "▶ PLAY"
+PlayButton.Font = Enum.Font.GothamSemibold
+PlayButton.TextSize = 12
+PlayButton.AutoButtonColor = false
+PlayButton.Parent = ControlButtons
+
+local PlayCorner = Instance.new("UICorner")
+PlayCorner.CornerRadius = UDim.new(0, 4)
+PlayCorner.Parent = PlayButton
+
+local StopButton = Instance.new("TextButton")
+StopButton.Name = "StopButton"
+StopButton.Size = UDim2.new(0, 80, 1, 0)
+StopButton.Position = UDim2.new(0, 85, 0, 0)
+StopButton.BackgroundColor3 = Theme.Danger
+StopButton.TextColor3 = Theme.Text
+StopButton.Text = "⏹ STOP"
+StopButton.Font = Enum.Font.GothamSemibold
+StopButton.TextSize = 12
+StopButton.AutoButtonColor = false
+StopButton.Parent = ControlButtons
+
+local StopCorner = Instance.new("UICorner")
+StopCorner.CornerRadius = UDim.new(0, 4)
+StopCorner.Parent = StopButton
+
+-- Library Toggle Button (in player controls)
+local LibraryBtn = Instance.new("TextButton")
+LibraryBtn.Name = "LibraryBtn"
+LibraryBtn.Size = UDim2.new(0, 100, 1, 0)
+LibraryBtn.Position = UDim2.new(1, -100, 0, 0)
+LibraryBtn.BackgroundColor3 = Theme.Accent
+LibraryBtn.TextColor3 = Theme.Text
+LibraryBtn.Text = "📚 LIBRARY"
+LibraryBtn.Font = Enum.Font.GothamMedium
+LibraryBtn.TextSize = 11
+LibraryBtn.AutoButtonColor = false
+LibraryBtn.Parent = ControlButtons
+
+local LibraryBtnCorner = Instance.new("UICorner")
+LibraryBtnCorner.CornerRadius = UDim.new(0, 4)
+LibraryBtnCorner.Parent = LibraryBtn
+
+-- Notification System
+local Notification = Instance.new("Frame")
+Notification.Name = "Notification"
+Notification.Size = UDim2.new(0, 250, 0, 50)
+Notification.Position = UDim2.new(1, 10, 0, 10)
+Notification.BackgroundColor3 = Theme.Secondary
+Notification.BorderColor3 = Theme.Border
+Notification.BorderSizePixel = 1
+Notification.Visible = false
+Notification.Parent = ScreenGui
+
+local NotifCorner = Instance.new("UICorner")
+NotifCorner.CornerRadius = UDim.new(0, 6)
+NotifCorner.Parent = Notification
+
+local NotifIcon = Instance.new("TextLabel")
+NotifIcon.Name = "NotifIcon"
+NotifIcon.Size = UDim2.new(0, 30, 0, 30)
+NotifIcon.Position = UDim2.new(0, 10, 0.5, -15)
+NotifIcon.BackgroundTransparency = 1
+NotifIcon.Text = "ℹ"
+NotifIcon.TextColor3 = Theme.Accent
+NotifIcon.Font = Enum.Font.GothamBold
+NotifIcon.TextSize = 18
+NotifIcon.Parent = Notification
+
+local NotifTitle = Instance.new("TextLabel")
+NotifTitle.Name = "NotifTitle"
+NotifTitle.Size = UDim2.new(1, -50, 0, 20)
+NotifTitle.Position = UDim2.new(0, 50, 0, 8)
+NotifTitle.BackgroundTransparency = 1
+NotifTitle.Text = "Notification"
+NotifTitle.TextColor3 = Theme.Text
+NotifTitle.Font = Enum.Font.GothamSemibold
+NotifTitle.TextSize = 12
+NotifTitle.TextXAlignment = Enum.TextXAlignment.Left
+NotifTitle.Parent = Notification
+
+local NotifMessage = Instance.new("TextLabel")
+NotifMessage.Name = "NotifMessage"
+NotifMessage.Size = UDim2.new(1, -50, 1, -30)
+NotifMessage.Position = UDim2.new(0, 50, 0, 25)
+NotifMessage.BackgroundTransparency = 1
+NotifMessage.Text = "Message here"
+NotifMessage.TextColor3 = Theme.TextSecondary
+NotifMessage.Font = Enum.Font.Gotham
+NotifMessage.TextSize = 10
+NotifMessage.TextXAlignment = Enum.TextXAlignment.Left
+NotifMessage.TextYAlignment = Enum.TextYAlignment.Top
+NotifMessage.Parent = Notification
+
+-- Functions
+local function showNotification(title, message, color)
+    NotifTitle.Text = title
+    NotifMessage.Text = message
+    NotifIcon.TextColor3 = color or Theme.Accent
+    Notification.BackgroundColor3 = Theme.Secondary
+    
+    Notification.Visible = true
+    Notification.Position = UDim2.new(1, 10, 0, 10)
+    
+    local tweenIn = TweenService:Create(
+        Notification,
+        TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        {Position = UDim2.new(1, -260, 0, 10)}
+    )
+    tweenIn:Play()
+    
+    delay(2.5, function()
+        local tweenOut = TweenService:Create(
+            Notification,
+            TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            {Position = UDim2.new(1, 10, 0, 10)}
+        )
+        tweenOut:Play()
+        tweenOut.Completed:Wait()
+        Notification.Visible = false
+    end)
+end
+
+local function updateSongsList()
+    for _, child in pairs(SongsList:GetChildren()) do
+        if child:IsA("Frame") then
+            child:Destroy()
+        end
+    end
+    
+    local songNames = {}
+    for name in pairs(savedSongs) do
+        table.insert(songNames, name)
+    end
+    
+    table.sort(songNames)
+    
+    for _, name in ipairs(songNames) do
+        local songData = savedSongs[name]
+        local songFrame = Instance.new("Frame")
+        songFrame.Name = name
+        songFrame.Size = UDim2.new(1, -10, 0, 40)
+        songFrame.BackgroundColor3 = selectedSong == name and Color3.fromRGB(60, 50, 80) or Theme.Tertiary
+        songFrame.BorderSizePixel = 0
+        songFrame.LayoutOrder = #songNames - _
+        songFrame.Parent = SongsList
+        
+        local songCorner = Instance.new("UICorner")
+        songCorner.CornerRadius = UDim.new(0, 4)
+        songCorner.Parent = songFrame
+        
+        local songNameLabel = Instance.new("TextLabel")
+        songNameLabel.Name = "SongName"
+        songNameLabel.Size = UDim2.new(1, -60, 1, 0)
+        songNameLabel.Position = UDim2.new(0, 10, 0, 0)
+        songNameLabel.BackgroundTransparency = 1
+        songNameLabel.Text = name
+        songNameLabel.TextColor3 = Theme.Text
+        songNameLabel.Font = Enum.Font.GothamMedium
+        songNameLabel.TextSize = 11
+        songNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+        songNameLabel.Parent = songFrame
+        
+        local bpmLabel = Instance.new("TextLabel")
+        bpmLabel.Name = "BPM"
+        bpmLabel.Size = UDim2.new(0, 40, 1, 0)
+        bpmLabel.Position = UDim2.new(1, -50, 0, 0)
+        bpmLabel.BackgroundTransparency = 1
+        bpmLabel.Text = songData.bpm .. " BPM"
+        bpmLabel.TextColor3 = Theme.TextSecondary
+        bpmLabel.Font = Enum.Font.Gotham
+        bpmLabel.TextSize = 10
+        bpmLabel.TextXAlignment = Enum.TextXAlignment.Right
+        bpmLabel.Parent = songFrame
+        
+        songFrame.MouseEnter:Connect(function()
+            if selectedSong ~= name then
+                songFrame.BackgroundColor3 = Color3.fromRGB(50, 45, 65)
+            end
+        end)
+        
+        songFrame.MouseLeave:Connect(function()
+            if selectedSong ~= name then
+                songFrame.BackgroundColor3 = Theme.Tertiary
+            end
+        end)
+        
+        songFrame.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                selectedSong = name
+                updateSongsList()
+                SongNameBox.Text = name
+                BPMBox.Text = tostring(songData.bpm)
+                CodeInput.Text = songData.code
+                showNotification("LOADED", "Selected: " .. name, Theme.Accent)
+            end
+        end)
+    end
+    
+    SongsList.CanvasSize = UDim2.new(0, 0, 0, #songNames * 43)
+end
+
+local function loadMIDI()
+    local code = CodeInput.Text
+    local bpmValue = tonumber(BPMBox.Text) or 120
+    local speedValue = tonumber(SpeedBox.Text) or 1.0
+    
+    if code == "" then
+        showNotification("ERROR", "No MIDI code to load", Theme.Danger)
+        return false
+    end
+    
+    -- Try to load with TALENTLESS first
+    local success, result = pcall(function()
+        loadstring(code)()
+    end)
+    
+    if success then
+        -- Check if song variable exists
+        if song and bpm then
+            currentSong = {
+                name = SongNameBox.Text or "Unnamed",
+                bpm = bpm,
+                song = song,
+                code = code
+            }
+            
+            playbackSpeed = speedValue
+            showNotification("SUCCESS", "MIDI loaded: " .. currentSong.name, Theme.Success)
+            return true
+        else
+            -- Try to extract song from code
+            local songMatch = code:match("song%s*=%s*{([^}]+)}")
+            if songMatch then
+                local func, err = loadstring("return {" .. songMatch .. "}")
+                if func then
+                    local songTable = func()
+                    currentSong = {
+                        name = SongNameBox.Text or "Unnamed",
+                        bpm = bpmValue,
+                        song = songTable,
+                        code = code
+                    }
+                    playbackSpeed = speedValue
+                    showNotification("SUCCESS", "MIDI parsed: " .. currentSong.name, Theme.Success)
+                    return true
+                end
+            end
+        end
+    end
+    
+    -- Fallback: Create simple song from bpm
+    currentSong = {
+        name = SongNameBox.Text or "Simple Song",
+        bpm = bpmValue,
+        song = {{60, 0, 0, 0}},
+        code = code
+    }
+    showNotification("WARNING", "Using simple fallback", Theme.Warning)
+    return true
+end
+
+local function saveSong()
+    local name = SongNameBox.Text
+    local code = CodeInput.Text
+    local bpm = tonumber(BPMBox.Text) or 120
+    
+    if name == "" then
+        showNotification("ERROR", "Enter song name first", Theme.Danger)
+        return
+    end
+    
+    if code == "" then
+        showNotification("ERROR", "No MIDI code to save", Theme.Danger)
+        return
+    end
+    
+    savedSongs[name] = {
+        name = name,
+        code = code,
+        bpm = bpm,
+        date = os.date("%Y-%m-%d %H:%M")
+    }
+    
+    updateSongsList()
+    showNotification("SAVED", "Song saved: " .. name, Theme.Success)
+end
+
+local function playCurrentSong()
+    if isPlaying then
+        stopPlayback()
+        return
+    end
+    
+    if not currentSong then
+        if not loadMIDI() then
+            showNotification("ERROR", "Load a song first", Theme.Danger)
+            return
+        end
+    end
+    
+    isPlaying = true
+    PlayButton.Text = "⏸ PAUSE"
+    PlayButton.BackgroundColor3 = Theme.Warning
+    
+    -- Try TALENTLESS first
+    if _G.play then
+        pcall(_G.play)
+        showNotification("PLAYING", "Using TALENTLESS", Theme.Success)
+    else
+        -- Use built-in auto player
+        autoPlaySong(currentSong.song, currentSong.bpm)
+        showNotification("PLAYING", "Using built-in player", Theme.Success)
+    end
+end
+
+-- Right Shift Hotkey Handler
+local function handleRightShiftHotkey()
+    if not hotkeyEnabled then return end
+    
+    if not rightShiftPressed then
+        rightShiftPressed = true
+        
+        -- Toggle play/pause
+        playCurrentSong()
+        
+        -- Visual feedback
+        HotkeyToggle.BackgroundColor3 = Theme.Warning
+        HotkeyToggle.Text = "🔥 PRESSED"
+        
+        delay(0.1, function()
+            HotkeyToggle.BackgroundColor3 = Theme.Accent
+            HotkeyToggle.Text = hotkeyEnabled and "🔥 ON" or "❌ OFF"
+        end)
+        
+        -- Reset after short delay
+        delay(0.3, function()
+            rightShiftPressed = false
+        end)
+    end
+end
+
+-- Initialize UI Functions
+local function setupButtonHover(button, normalColor, hoverColor)
+    button.MouseEnter:Connect(function()
+        button.BackgroundColor3 = hoverColor
+    end)
+    
+    button.MouseLeave:Connect(function()
+        button.BackgroundColor3 = normalColor
+    end)
+end
+
+local function toggleLibrary()
+    LibraryPanel.Visible = not LibraryPanel.Visible
+    if LibraryPanel.Visible then
+        ToggleLibraryBtn.Text = "▲"
+        updateSongsList()
+        showNotification("LIBRARY", "Song library opened", Theme.Accent)
+    else
+        ToggleLibraryBtn.Text = "▼"
+    end
+end
+
+local function toggleHotkey()
+    hotkeyEnabled = not hotkeyEnabled
+    if hotkeyEnabled then
+        HotkeyToggle.BackgroundColor3 = Theme.Accent
+        HotkeyToggle.Text = "🔥 ON"
+        showNotification("HOTKEY", "Right Shift: ENABLED", Theme.Success)
+    else
+        HotkeyToggle.BackgroundColor3 = Theme.Tertiary
+        HotkeyToggle.Text = "❌ OFF"
+        showNotification("HOTKEY", "Right Shift: DISABLED", Theme.Warning)
+    end
+end
+
+local function initUI()
+    -- Make window draggable
+    local dragging = false
+    local dragInput, dragStart, startPos
+    
+    TitleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = MainWindow.Position
+            
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    
+    TitleBar.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement then
+            dragInput = input
+        end
+    end)
+    
+    game:GetService("UserInputService").InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            MainWindow.Position = UDim2.new(
+                startPos.X.Scale, 
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale, 
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+    
+    -- Setup button hovers
+    setupButtonHover(CloseBtn, Theme.Danger, Color3.fromRGB(255, 100, 100))
+    setupButtonHover(MinimizeBtn, Theme.Tertiary, Color3.fromRGB(60, 60, 70))
+    setupButtonHover(SaveQuickBtn, Theme.Success, Color3.fromRGB(80, 220, 130))
+    setupButtonHover(LoadQuickBtn, Theme.Accent, Color3.fromRGB(158, 73, 246))
+    setupButtonHover(ClearQuickBtn, Theme.Warning, Color3.fromRGB(255, 210, 50))
+    setupButtonHover(PlayButton, Theme.Success, Color3.fromRGB(80, 220, 130))
+    setupButtonHover(StopButton, Theme.Danger, Color3.fromRGB(255, 100, 100))
+    setupButtonHover(LibraryBtn, Theme.Accent, Color3.fromRGB(158, 73, 246))
+    setupButtonHover(LoopToggle, Theme.Tertiary, Color3.fromRGB(50, 45, 65))
+    setupButtonHover(HotkeyToggle, Theme.Accent, Color3.fromRGB(158, 73, 246))
+    
+    -- Button connections
+    CloseBtn.MouseButton1Click:Connect(function()
+        ScreenGui:Destroy()
+    end)
+    
+    MinimizeBtn.MouseButton1Click:Connect(function()
+        isMinimized = not isMinimized
+        if isMinimized then
+            MainWindow.Size = UDim2.new(0, 380, 0, 32)
+            MinimizeBtn.Text = "□"
+        else
+            MainWindow.Size = UDim2.new(0, 380, 0, 450)
+            MinimizeBtn.Text = "_"
+        end
+    end)
+    
+    SaveQuickBtn.MouseButton1Click:Connect(saveSong)
+    
+    LoadQuickBtn.MouseButton1Click:Connect(function()
+        loadMIDI()
+    end)
+    
+    ClearQuickBtn.MouseButton1Click:Connect(function()
+        CodeInput.Text = ""
+        SongNameBox.Text = ""
+        BPMBox.Text = "120"
+        SpeedBox.Text = "1.0"
+        showNotification("CLEARED", "Editor cleared", Theme.Warning)
+    end)
+    
+    PlayButton.MouseButton1Click:Connect(playCurrentSong)
+    
+    StopButton.MouseButton1Click:Connect(function()
+        stopPlayback()
+        showNotification("STOPPED", "Playback stopped", Theme.Danger)
+    end)
+    
+    LibraryBtn.MouseButton1Click:Connect(toggleLibrary)
+    ToggleLibraryBtn.MouseButton1Click:Connect(toggleLibrary)
+    
+    LoopToggle.MouseButton1Click:Connect(function()
+        isLooping = not isLooping
+        if isLooping then
+            LoopToggle.Text = "🔄 LOOP: ON"
+            LoopToggle.TextColor3 = Theme.Success
+        else
+            LoopToggle.Text = "🔄 LOOP: OFF"
+            LoopToggle.TextColor3 = Theme.TextSecondary
+        end
+    end)
+    
+    HotkeyToggle.MouseButton1Click:Connect(toggleHotkey)
+    
+    -- Auto-adjust code box size
+    CodeInput:GetPropertyChangedSignal("Text"):Connect(function()
+        local lineCount = #string.split(CodeInput.Text, "\n")
+        MIDIBox.CanvasSize = UDim2.new(0, 0, 0, math.max(150, lineCount * 12))
+    end)
+    
+    -- Load default example
+    savedSongs["Example"] = {
+        name = "Example",
+        code = [[bpm = 120
+
+song = {
+    {60,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0},
+    {0,0,67,0,0,0,0,0,0,0,72,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,0,0,0,0,76,0,0,0}
+}]],
+        bpm = 120,
+        date = os.date("%Y-%m-%d")
+    }
+    
+    -- Initialize libraries
+    spawn(function()
+        wait(1)
+        findPianoRemote()
+        loadTalentless()
+        loadCustomSongs()
+        showNotification("READY", "Darkness Piano v2.0 loaded | Right Shift: Play/Pause", Theme.Accent)
+    end)
+end
+
+-- Input Handling for Right Shift Hotkey
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        handleRightShiftHotkey()
+    end
+end)
+
+-- Start everything
+initUI()
+updateSongsList()
+
+print("═" .. string.rep("═", 45))
+print("   DARKNESS PIANO v2.0 - COMPACT UI")
+print("   Auto Player with Right Shift Hotkey")
+print("═" .. string.rep("═", 45))
